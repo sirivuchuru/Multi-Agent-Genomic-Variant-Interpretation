@@ -1,0 +1,4 @@
+##fileformat=VCFv4.2
+##source=MultiAgentVariantInterpreter
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO
+17	7674220	rs121913529	C	T	100	PASS	GENE=TP53

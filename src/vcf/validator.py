@@ -1,217 +1,244 @@
-from pathlib import Path
+from typing import List, Tuple
 
 
-REQUIRED_COLUMNS = [
-    "#CHROM",
-    "POS",
-    "ID",
-    "REF",
-    "ALT",
-    "QUAL",
-    "FILTER",
-    "INFO"
-]
+VALID_BASES = {"A", "C", "G", "T", "N"}
 
-VALID_BASES = set("ACGTN")
+SUPPORTED_GENOME_BUILDS = {
+    "GRCh37",
+    "GRCh38",
+}
 
 
-def validate_vcf(file_path):
+def normalize_chromosome(chromosome: str) -> str:
     """
-    Validate the basic structure and variant records of a VCF file.
+    Normalize chromosome representation.
 
-    Returns:
-        dict containing validation status, errors and warnings.
+    Examples:
+        chr12 -> 12
+        Chr12 -> 12
+        12    -> 12
     """
 
-    file_path = Path(file_path)
+    chromosome = chromosome.strip()
 
-    errors = []
-    warnings = []
+    if chromosome.lower().startswith("chr"):
+        chromosome = chromosome[3:]
 
-    if not file_path.exists():
-        errors.append(f"VCF file does not exist: {file_path}")
+    return chromosome
 
-        return {
-            "valid": False,
-            "errors": errors,
-            "warnings": warnings
-        }
 
-    header_found = False
-    column_header_found = False
-    variant_count = 0
+def validate_chromosome(
+    chromosome: str,
+) -> Tuple[bool, str | None]:
 
-    with file_path.open("r") as file:
+    chromosome = normalize_chromosome(
+        chromosome
+    )
 
-        for line_number, line in enumerate(file, start=1):
+    valid_chromosomes = {
+        str(i)
+        for i in range(1, 23)
+    }
 
-            line = line.rstrip("\n")
+    valid_chromosomes.update({
+        "X",
+        "Y",
+        "MT",
+    })
 
-            # Empty lines are ignored
-            if not line:
-                continue
+    if chromosome not in valid_chromosomes:
+        return (
+            False,
+            f"Unsupported chromosome: {chromosome}"
+        )
 
-            # VCF metadata
-            if line.startswith("##"):
-                continue
+    return True, None
 
-            # Column header
-            if line.startswith("#CHROM"):
 
-                header_found = True
-                column_header_found = True
+def validate_position(
+    position: int,
+) -> Tuple[bool, str | None]:
 
-                columns = line.split("\t")
+    if not isinstance(position, int):
+        return (
+            False,
+            "Position must be an integer"
+        )
 
-                if columns != REQUIRED_COLUMNS:
-                    errors.append(
-                        f"Line {line_number}: "
-                        f"Invalid VCF columns. Expected: {REQUIRED_COLUMNS}"
-                    )
+    if position <= 0:
+        return (
+            False,
+            "Position must be greater than zero"
+        )
 
-                continue
+    return True, None
 
-            # Variant record
-            fields = line.split("\t")
 
-            if not column_header_found:
-                errors.append(
-                    f"Line {line_number}: "
-                    "Variant record appears before #CHROM header."
-                )
-                continue
+def validate_allele(
+    allele: str,
+    allele_name: str,
+) -> Tuple[bool, str | None]:
 
-            if len(fields) != 8:
-                errors.append(
-                    f"Line {line_number}: "
-                    f"Expected 8 columns, found {len(fields)}."
-                )
-                continue
+    if not isinstance(allele, str):
+        return (
+            False,
+            f"{allele_name} must be a string"
+        )
 
-            chromosome = fields[0]
-            position = fields[1]
-            reference = fields[3]
-            alternate = fields[4]
-            quality = fields[5]
-            filter_value = fields[6]
+    allele = allele.upper()
 
-            # Chromosome validation
-            if not chromosome:
-                errors.append(
-                    f"Line {line_number}: Chromosome is missing."
-                )
+    if not allele:
+        return (
+            False,
+            f"{allele_name} cannot be empty"
+        )
 
-            # Position validation
-            try:
-                position_value = int(position)
+    invalid_bases = set(allele) - VALID_BASES
 
-                if position_value <= 0:
-                    errors.append(
-                        f"Line {line_number}: "
-                        "Position must be greater than 0."
-                    )
+    if invalid_bases:
 
-            except ValueError:
-                errors.append(
-                    f"Line {line_number}: "
-                    f"Invalid position: {position}"
-                )
+        return (
+            False,
+            f"{allele_name} contains invalid "
+            f"bases: {sorted(invalid_bases)}"
+        )
 
-            # REF validation
-            if not reference:
-                errors.append(
-                    f"Line {line_number}: REF is missing."
-                )
+    return True, None
 
-            elif reference != ".":
-                invalid_ref = set(reference.upper()) - VALID_BASES
 
-                if invalid_ref:
-                    errors.append(
-                        f"Line {line_number}: "
-                        f"Invalid REF bases: {invalid_ref}"
-                    )
+def determine_variant_type(
+    reference: str,
+    alternate: str,
+) -> str:
 
-            # ALT validation
-            if not alternate:
-                errors.append(
-                    f"Line {line_number}: ALT is missing."
-                )
+    reference = reference.upper()
+    alternate = alternate.upper()
 
-            elif alternate != ".":
+    if len(reference) == 1 and len(alternate) == 1:
 
-                alternate_values = alternate.split(",")
+        if reference == alternate:
+            return "NO_CHANGE"
 
-                for alt in alternate_values:
+        return "SNV"
 
-                    invalid_alt = set(alt.upper()) - VALID_BASES
+    if len(reference) < len(alternate):
+        return "INSERTION"
 
-                    if invalid_alt:
-                        errors.append(
-                            f"Line {line_number}: "
-                            f"Invalid ALT bases: {invalid_alt}"
-                        )
+    if len(reference) > len(alternate):
+        return "DELETION"
 
-            # QUAL validation
-            if quality not in [".", ""]:
+    return "COMPLEX"
 
-                try:
-                    float(quality)
 
-                except ValueError:
-                    errors.append(
-                        f"Line {line_number}: "
-                        f"Invalid QUAL value: {quality}"
-                    )
+def validate_genome_build(
+    genome_build: str,
+) -> Tuple[bool, str | None]:
 
-            # FILTER validation
-            if filter_value == "":
-                errors.append(
-                    f"Line {line_number}: FILTER is missing."
-                )
+    if genome_build not in SUPPORTED_GENOME_BUILDS:
 
-            variant_count += 1
+        return (
+            False,
+            f"Unsupported genome build: "
+            f"{genome_build}"
+        )
 
-    # Header checks
-    if not header_found:
-        errors.append("Missing VCF metadata/header.")
+    return True, None
 
-    if not column_header_found:
-        errors.append("Missing #CHROM column header.")
 
-    if variant_count == 0:
-        warnings.append("No variant records were found.")
+def validate_variant(
+    chromosome: str,
+    position: int,
+    reference: str,
+    alternate: str,
+    genome_build: str,
+) -> dict:
+
+    errors: List[str] = []
+
+    chromosome = normalize_chromosome(
+        chromosome
+    )
+
+    # ---------------------------------------------------------
+    # Chromosome
+    # ---------------------------------------------------------
+
+    valid, error = validate_chromosome(
+        chromosome
+    )
+
+    if not valid and error:
+        errors.append(error)
+
+    # ---------------------------------------------------------
+    # Position
+    # ---------------------------------------------------------
+
+    valid, error = validate_position(
+        position
+    )
+
+    if not valid and error:
+        errors.append(error)
+
+    # ---------------------------------------------------------
+    # Reference allele
+    # ---------------------------------------------------------
+
+    valid, error = validate_allele(
+        reference,
+        "Reference allele"
+    )
+
+    if not valid and error:
+        errors.append(error)
+
+    # ---------------------------------------------------------
+    # Alternate allele
+    # ---------------------------------------------------------
+
+    valid, error = validate_allele(
+        alternate,
+        "Alternate allele"
+    )
+
+    if not valid and error:
+        errors.append(error)
+
+    # ---------------------------------------------------------
+    # Genome build
+    # ---------------------------------------------------------
+
+    valid, error = validate_genome_build(
+        genome_build
+    )
+
+    if not valid and error:
+        errors.append(error)
+
+    # ---------------------------------------------------------
+    # Variant type
+    # ---------------------------------------------------------
+
+    variant_type = determine_variant_type(
+        reference,
+        alternate
+    )
+
+    if variant_type == "NO_CHANGE":
+
+        errors.append(
+            "Reference and alternate alleles "
+            "are identical"
+        )
+
+    # ---------------------------------------------------------
+    # Final result
+    # ---------------------------------------------------------
 
     return {
         "valid": len(errors) == 0,
-        "variant_count": variant_count,
         "errors": errors,
-        "warnings": warnings
+        "normalized_chromosome": chromosome,
+        "variant_type": variant_type,
     }
-
-
-if __name__ == "__main__":
-
-    file_path = "data/sample/sample.vcf"
-
-    result = validate_vcf(file_path)
-
-    print("\nVCF VALIDATION RESULT")
-    print("---------------------")
-
-    print(f"Valid: {result['valid']}")
-    print(f"Variants: {result['variant_count']}")
-
-    if result["errors"]:
-
-        print("\nErrors:")
-
-        for error in result["errors"]:
-            print(f"- {error}")
-
-    if result["warnings"]:
-
-        print("\nWarnings:")
-
-        for warning in result["warnings"]:
-            print(f"- {warning}")

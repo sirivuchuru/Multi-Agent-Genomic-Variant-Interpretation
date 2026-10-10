@@ -1,7 +1,9 @@
 import requests
 import xml.etree.ElementTree as ET
 from typing import Dict, Any
-
+from src.database.repository import (
+    StructuredEvidenceRepository,
+)
 # ============================================================
 # NCBI / CLINVAR CONFIGURATION
 # ============================================================
@@ -9,7 +11,106 @@ NCBI_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 # ============================================================
 # HELPER FUNCTIONS
 # ============================================================
+def build_structured_evidence_context(
+    variant_key: str,
+    db_path: str | None = None,
+) -> Dict[str, Any]:
+    """
+    Retrieve structured evidence from the local
+    Structured Evidence Database.
 
+    This is the Structured RAG retrieval layer.
+
+    It retrieves evidence that can later be supplied
+    to the Classification Agent and Critic Agent.
+    """
+
+    repository = StructuredEvidenceRepository(
+        db_path
+    )
+
+    try:
+
+        # ==================================================
+        # RETRIEVE VARIANT
+        # ==================================================
+
+        variant = repository.get_variant(
+            variant_key
+        )
+
+        if variant is None:
+
+            return {
+                "status": "NOT_FOUND",
+
+                "variant_key": variant_key,
+
+                "variant": None,
+
+                "evidence": [],
+
+                "evidence_count": 0,
+
+                "sources": [],
+            }
+
+        # ==================================================
+        # RETRIEVE EVIDENCE
+        # ==================================================
+
+        evidence = repository.get_evidence(
+            variant_key
+        )
+
+        # ==================================================
+        # GROUP SOURCES
+        # ==================================================
+
+        sources = sorted({
+            item.get("source")
+            for item in evidence
+            if item.get("source")
+        })
+
+        # ==================================================
+        # GROUP EVIDENCE TYPES
+        # ==================================================
+
+        evidence_types = sorted({
+            item.get("evidence_type")
+            for item in evidence
+            if item.get("evidence_type")
+        })
+
+        # ==================================================
+        # RETURN EVIDENCE-GROUNDED CONTEXT
+        # ==================================================
+
+        return {
+
+            "status": "FOUND",
+
+            "variant_key": variant_key,
+
+            "variant": variant,
+
+            "evidence": evidence,
+
+            "evidence_count": len(
+                evidence
+            ),
+
+            "sources": sources,
+
+            "evidence_types": (
+                evidence_types
+            ),
+        }
+
+    finally:
+
+        repository.close()
 def _get_text(
     element: ET.Element,
     path: str

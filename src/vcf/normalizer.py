@@ -1,110 +1,246 @@
-def normalize_chromosome(chromosome):
+from typing import Dict, Any, List
+
+from src.models.variant_models import (
+    NormalizedVariant,
+    VariantCoordinates,
+    VariantIdentifiers,
+    VariantAnnotation,
+)
+
+from src.vcf.validator import (
+    validate_variant,
+    normalize_chromosome,
+)
+
+
+def normalize_allele(allele: str) -> str:
     """
-    Normalize chromosome representation.
+    Normalize an allele representation.
 
-    Examples:
-        chr17 -> 17
-        CHR17 -> 17
-        17    -> 17
-    """
-
-    chromosome = chromosome.strip().upper()
-
-    if chromosome.startswith("CHR"):
-        chromosome = chromosome[3:]
-
-    return chromosome
-
-
-def normalize_base_sequence(sequence):
-    """
-    Normalize DNA sequence to uppercase.
-    """
-
-    return sequence.strip().upper()
-
-
-def determine_variant_type(reference, alternate):
-    """
-    Determine the basic variant type.
+    Rules:
+    - Convert to uppercase
+    - Remove surrounding whitespace
     """
 
-    reference_length = len(reference)
-    alternate_length = len(alternate)
+    if not isinstance(allele, str):
+        raise TypeError(
+            "Allele must be a string"
+        )
 
-    if reference_length == 1 and alternate_length == 1:
-
-        if reference != alternate:
-            return "SNV"
-
-        return "NO_CHANGE"
-
-    if reference_length == alternate_length:
-
-        if reference != alternate:
-            return "MNV"
-
-        return "NO_CHANGE"
-
-    if alternate_length > reference_length:
-        return "INSERTION"
-
-    if alternate_length < reference_length:
-        return "DELETION"
-
-    return "COMPLEX"
+    return allele.strip().upper()
 
 
-def normalize_variant(variant):
+def normalize_variant_record(
+    variant: Dict[str, Any],
+) -> NormalizedVariant:
     """
-    Normalize a parsed variant dictionary.
+    Convert a parsed VCF variant into the
+    canonical NormalizedVariant Pydantic model.
+
+    Validation is performed before the Pydantic
+    model is created.
+
+    Invalid variants are rejected rather than
+    represented as valid canonical variants.
     """
 
-    normalized = variant.copy()
-
-    normalized["chromosome"] = normalize_chromosome(
-        variant["chromosome"]
+    chromosome = normalize_chromosome(
+        str(
+            variant.get(
+                "chromosome",
+                ""
+            )
+        )
     )
 
-    normalized["position"] = int(
-        variant["position"]
+    position = variant.get(
+        "position"
     )
 
-    normalized["reference"] = normalize_base_sequence(
-        variant["reference"]
+    reference = normalize_allele(
+        variant.get(
+            "reference",
+            ""
+        )
     )
 
-    normalized["alternate"] = normalize_base_sequence(
-        variant["alternate"]
+    alternate = normalize_allele(
+        variant.get(
+            "alternate",
+            ""
+        )
     )
 
-    normalized["variant_type"] = determine_variant_type(
-        normalized["reference"],
-        normalized["alternate"]
+    genome_build = variant.get(
+        "genome_build",
+        "GRCh38"
     )
 
-    return normalized
+    # ---------------------------------------------------------
+    # Validate BEFORE creating Pydantic model
+    # ---------------------------------------------------------
 
-
-if __name__ == "__main__":
-
-    example_variant = {
-        "chromosome": "chr17",
-        "position": "7674220",
-        "id": "rs121913529",
-        "reference": "c",
-        "alternate": "t",
-        "quality": "100",
-        "filter": "PASS",
-        "info": "GENE=TP53"
-    }
-
-    normalized_variant = normalize_variant(
-        example_variant
+    validation = validate_variant(
+        chromosome=chromosome,
+        position=position,
+        reference=reference,
+        alternate=alternate,
+        genome_build=genome_build,
     )
 
-    print("\nNORMALIZED VARIANT")
-    print("------------------")
+    if not validation["valid"]:
 
-    for key, value in normalized_variant.items():
-        print(f"{key}: {value}")
+        error_message = (
+            "Variant validation failed:\n"
+            + "\n".join(
+                f" - {error}"
+                for error in validation["errors"]
+            )
+        )
+
+        raise ValueError(
+            error_message
+        )
+
+    # ---------------------------------------------------------
+    # Extract gene from INFO
+    # ---------------------------------------------------------
+
+    gene_symbol = None
+
+    info = variant.get(
+        "info",
+        ""
+    )
+
+    if isinstance(info, str):
+
+        for field in info.split(";"):
+
+            if field.startswith("GENE="):
+
+                gene_symbol = field.split(
+                    "=",
+                    1
+                )[1].strip()
+
+                break
+
+    # ---------------------------------------------------------
+    # Variant type
+    # ---------------------------------------------------------
+
+    variant_type = validation[
+        "variant_type"
+    ]
+
+    # ---------------------------------------------------------
+    # Construct canonical Pydantic model
+    # ---------------------------------------------------------
+
+    normalized_variant = NormalizedVariant(
+
+        coordinates=VariantCoordinates(
+
+            chromosome=chromosome,
+
+            position=position,
+
+            reference=reference,
+
+            alternate=alternate,
+
+            genome_build=genome_build,
+        ),
+
+        identifiers=VariantIdentifiers(
+
+            rsid=(
+                variant.get("id")
+                if variant.get("id")
+                and variant.get("id") != "."
+                else None
+            ),
+        ),
+
+        annotation=VariantAnnotation(
+
+            gene_symbol=gene_symbol,
+
+            variant_type=variant_type,
+        ),
+
+        source="VCF",
+
+        validation_status="VALID",
+
+        normalization_status="NORMALIZED",
+
+        validation_errors=[],
+
+        normalization_notes=[
+            "Chromosome normalized",
+            "Alleles converted to uppercase",
+            "Canonical 1-based genomic representation created",
+        ],
+    )
+
+    return normalized_variant
+
+
+def normalize_multiallelic_variant(
+    variant: Dict[str, Any],
+) -> List[NormalizedVariant]:
+    """
+    Split a multi-allelic VCF record into
+    separate canonical variants.
+
+    Example:
+
+        REF = A
+        ALT = C,G
+
+    becomes:
+
+        A>C
+        A>G
+    """
+
+    alternate = variant.get(
+        "alternate",
+        ""
+    )
+
+    if not isinstance(
+        alternate,
+        str
+    ):
+        raise TypeError(
+            "Alternate allele must be a string"
+        )
+
+    alternate_alleles = [
+        allele.strip()
+        for allele in alternate.split(",")
+        if allele.strip()
+    ]
+
+    normalized_variants = []
+
+    for alt in alternate_alleles:
+
+        single_variant = dict(
+            variant
+        )
+
+        single_variant[
+            "alternate"
+        ] = alt
+
+        normalized_variants.append(
+            normalize_variant_record(
+                single_variant
+            )
+        )
+
+    return normalized_variants

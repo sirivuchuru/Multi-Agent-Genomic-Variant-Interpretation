@@ -89,6 +89,12 @@ def create_clinvar_evidence_units(
                 "evidence_id": evidence_id,
 
                 "source": "ClinVar",
+                "evidence_type": "CLINICAL_CLASSIFICATION",
+
+                "evidence_text": (
+                    f"ClinVar classification: "
+                    f"{rcv.get('classification')}"
+                ),
 
                 # ------------------------------------------------
                 # Variant
